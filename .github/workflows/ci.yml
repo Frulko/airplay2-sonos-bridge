@@ -55,6 +55,39 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
+  # ghcr.io/frulko/airplay2-sonos-bridge, built natively per architecture, then joined under one tag.
+  docker:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: test
+    strategy:
+      matrix:
+        include:
+          - { arch: amd64, os: ubuntu-24.04 }
+          - { arch: arm64, os: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.os }}
+    permissions:
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - run: echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+      - run: |
+          IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}:${GITHUB_REF_NAME#v}-${{ matrix.arch }}
+          docker build --build-arg VERSION="${GITHUB_REF_NAME#v}" -t "$IMAGE" .
+          docker run --rm --entrypoint python3 "$IMAGE" /opt/bridge/bridge.py --version
+          docker push "$IMAGE"
+
+  docker-manifest:
+    needs: docker
+    runs-on: ubuntu-24.04
+    permissions:
+      packages: write
+    steps:
+      - run: echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+      - run: |
+          IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}
+          V=${GITHUB_REF_NAME#v}
+          docker buildx imagetools create -t "$IMAGE:$V" -t "$IMAGE:latest" "$IMAGE:$V-amd64" "$IMAGE:$V-arm64"
+
   publish:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: build

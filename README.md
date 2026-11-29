@@ -116,6 +116,27 @@ journalctl -fu airplay2-sonos-bridge
 It installs what is missing, starts at boot and restarts after a crash or a hang. To
 update, download the new file and run the same command.
 
+### With Docker
+
+On a Linux host, a NAS included, with [`compose.yaml`](compose.yaml):
+
+```sh
+mkdir airplay2-sonos-bridge && cd airplay2-sonos-bridge
+curl -LO https://raw.githubusercontent.com/Frulko/airplay2-sonos-bridge/main/compose.yaml
+docker compose up -d
+docker compose logs -f
+```
+
+The image is `ghcr.io/frulko/airplay2-sonos-bridge`, for `amd64` and `arm64`. It needs the
+host's network, for AirPlay, Sonos discovery and `nqptp`, so it does not work with Docker
+Desktop on macOS or Windows. Settings go in `config/bridge.ini`, which this writes from the
+rooms found: `docker compose run --rm bridge --save-config /config/bridge.ini`.
+
+The container runs its own Avahi. If the rooms don't show up in AirPlay, or the host's own
+Bonjour services stop working, use the host's Avahi instead, as shown in `compose.yaml`.
+
+On a Synology, in Container Manager: create a project from `compose.yaml` in a shared folder.
+
 ### From source
 
 ```sh

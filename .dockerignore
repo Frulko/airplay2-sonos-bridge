@@ -1,0 +1,8 @@
+.git
+.deps
+.dist-build
+dist
+config
+bridge.ini
+**/__pycache__
+*.log

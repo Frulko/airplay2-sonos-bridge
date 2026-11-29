@@ -1,0 +1,19 @@
+# docker compose up -d
+# Settings: ./config/bridge.ini (docker compose run --rm bridge --save-config /config/bridge.ini)
+services:
+  bridge:
+    image: ghcr.io/frulko/airplay2-sonos-bridge:latest
+    build: .
+    # AirPlay (mDNS), Sonos discovery (SSDP) and nqptp (UDP 319, 320) need the host's network
+    network_mode: host
+    init: true
+    restart: unless-stopped
+    mem_limit: 600m
+    volumes:
+      - ./config:/config
+    # When the host already runs Avahi and the two clash, use the host's instead:
+    # environment:
+    #   AVAHI: host
+    # volumes:
+    #   - /run/dbus:/run/dbus
+    #   - /run/avahi-daemon:/run/avahi-daemon
