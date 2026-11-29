@@ -9,9 +9,11 @@ import argparse
 import base64
 import collections
 import configparser
+import contextlib
 import hashlib
 import html
 import http.server
+import io
 import json
 import os
 import queue
@@ -79,8 +81,13 @@ CODECS = {
 }
 
 
+LOG = collections.deque(maxlen=500)     # the last lines, for the web page
+
+
 def log(*args):
-    print(time.strftime("%H:%M:%S"), *args, flush=True)
+    line = " ".join([time.strftime("%H:%M:%S"), *map(str, args)])
+    LOG.append(line)
+    print(line, flush=True)
 
 
 # ---------------------------------------------------------------- pure helpers
@@ -968,7 +975,13 @@ class Bridge:
                 "position": round(base + now - since, 1) if since else 0,
                 "art": f"/art/{art}.jpg" if art else "",
             })
-        return {"version": VERSION, "mode": self.mode, "sessions": sessions}
+        rooms = [{"room": sp.room, "name": sp.name, "ip": sp.ip, "playing": sp.playing, "joined": sp.joined}
+                 for sp in sorted(self.speakers.values(), key=lambda sp: sp.room)]
+        return {"version": VERSION, "mode": self.mode, "codec": self.codec["ext"], "sessions": sessions,
+                "rooms": rooms, "left_out": sorted(self.skipped)}
+
+    def room_names(self):
+        return sorted({sp.room for sp in self.speakers.values()} | self.skipped)
 
     def members(self, session):
         return [s for s in self.speakers.values()
@@ -1083,6 +1096,18 @@ class Bridge:
                 if self.path == "/api/status":
                     self.api_status()
                     return
+                if self.path in ("/", "/index.html"):
+                    with open(os.path.join(HERE, "ui.html"), "rb") as f:
+                        self.reply(200, f.read(), "text/html; charset=utf-8")
+                    return
+                if self.path in ("/api/log", "/api/config"):
+                    if not self.allowed():
+                        return
+                    if self.path == "/api/log":
+                        self.reply(200, json.dumps(list(LOG)).encode(), "application/json")
+                    else:
+                        self.reply(200, config_text(bridge.args, bridge.room_names()).encode(), "text/plain; charset=utf-8")
+                    return
                 m = STREAM_PATH.match(self.path)
                 session = bridge.find_session(m.group(1)) if m else None
                 if not session:
@@ -1104,6 +1129,19 @@ class Bridge:
                 self.end_headers()
                 self.wfile.write((wanted or bridge.mode).encode())
 
+            def reply(self, code, body, content_type):
+                self.send_response(code)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def allowed(self):
+                if api_allowed(self.client_address[0], self.headers.get("Authorization"), bridge.args):
+                    return True
+                self.send_error(403)
+                return False
+
             def api_status(self):
                 body = json.dumps(bridge.status(time.monotonic())).encode()
                 self.send_response(200)
@@ -1114,8 +1152,22 @@ class Bridge:
 
             def do_POST(self):
                 path, _, query = self.path.partition("?")
-                if not api_allowed(self.client_address[0], self.headers.get("Authorization"), bridge.args):
-                    self.send_error(403)
+                if not self.allowed():
+                    return
+                if path == "/api/config":
+                    length = int(self.headers.get("Content-Length") or 0)
+                    if not 0 < length <= 65536:
+                        self.send_error(400)
+                        return
+                    error = write_config(bridge.args.config_path, self.rfile.read(length).decode("utf8", "replace"))
+                    if error:
+                        self.reply(400, error.encode(), "text/plain; charset=utf-8")
+                        return
+                    log(f"settings saved to {bridge.args.config_path}, restarting")
+                    self.send_response(204)
+                    self.end_headers()
+                    # Docker or systemd starts it again, with the new settings
+                    threading.Timer(0.5, bridge.shutdown).start()
                     return
                 key, _, value = query.partition("=")
                 value = urllib.parse.unquote(value)
@@ -1306,9 +1358,43 @@ def save_config(args):
     except OSError as e:
         print(f"discovery: {e}", file=sys.stderr)
     rooms = sorted({info[1] for info in map(describe, found) if info})
+    with open(args.save_config, "x", encoding="utf8") as f:
+        f.write(template(args, rooms))
+    print(f"{args.save_config}: {len(rooms)} rooms")
+
+
+def config_text(args, rooms):
+    """The settings file, or a commented one to start from."""
+    try:
+        with open(args.config_path, encoding="utf8") as f:
+            return f.read()
+    except OSError:
+        return template(args, rooms)
+
+
+def write_config(path, text):
+    """Checks the settings as the next start will read them, then writes them. Returns an error, if any."""
+    tmp = f"{path}.new"
+    try:
+        with open(tmp, "w", encoding="utf8") as f:
+            f.write(text)
+        errors = io.StringIO()
+        try:
+            with contextlib.redirect_stderr(errors):
+                parse_args(["--config-file", tmp])
+        except SystemExit:
+            os.unlink(tmp)
+            return errors.getvalue().strip().splitlines()[-1].replace(tmp, os.path.basename(path))
+        os.replace(tmp, path)
+    except OSError as e:
+        return f"can't write {path}: {e.strerror}"
+    return None
+
+
+def template(args, rooms):
     lines = ["# Every option of --help can go here, without its dashes and with _ instead of -.", "[common]"]
     for key, value in vars(args).items():
-        if key in NOT_IN_FILE or key == "rooms":
+        if key in NOT_IN_FILE or key in ("rooms", "config_path"):
             continue
         if isinstance(value, set):
             value = ",".join(sorted(value))
@@ -1321,9 +1407,7 @@ def save_config(args):
     lines += ["", "# A section per room overrides [common] for: " + ", ".join(ROOM_OPTIONS)]
     for room in rooms:
         lines += ["", f"[{room}]", "# enabled = yes", f"# name = {args.name}", f"# max_volume = {args.max_volume}"]
-    with open(args.save_config, "x", encoding="utf8") as f:
-        f.write("\n".join(lines) + "\n")
-    print(f"{args.save_config}: {len(rooms)} rooms")
+    return "\n".join(lines) + "\n"
 
 
 def missing_requirements(args):
@@ -1373,6 +1457,7 @@ def install_service():
     if subprocess.run(["id", "airplay"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
         subprocess.run(["useradd", "--system", "--no-create-home", "airplay"], check=True)
     os.makedirs("/etc/airplay2-sonos-bridge", exist_ok=True)
+    shutil.chown("/etc/airplay2-sonos-bridge", "airplay")     # the web page saves the settings there
     ini = os.path.join(os.environ.get("BRIDGE_HOME", HERE), "bridge.ini")
     if os.path.exists(ini) and not os.path.exists("/etc/airplay2-sonos-bridge/bridge.ini"):
         shutil.copy(ini, "/etc/airplay2-sonos-bridge/bridge.ini")
@@ -1436,8 +1521,13 @@ def parse_args(argv=None):
     sonos = common.pop("sonos", "").split()
     ap.set_defaults(**common)   # strings go through the option's type, and the command line wins
     args = ap.parse_args(argv)
+    for action in ap._actions:     # argparse checks the choices of the command line, not of the file
+        value = getattr(args, action.dest, None)
+        if action.choices and value is not None and value not in action.choices:
+            ap.error(f"{path}: {action.dest} = {value}: choose from {', '.join(action.choices)}")
     args.sonos = args.sonos or sonos
     args.rooms = rooms
+    args.config_path = path
     return args
 
 

@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AirPlay → Sonos</title>
+<style>
+  :root { color-scheme: light dark; --bg: #f6f5f2; --card: #fff; --ink: #1d1d1b; --mute: #74726c; --line: #e3e1dc; --accent: #d9480f; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #151513; --card: #1f1f1c; --ink: #eeece6; --mute: #9a978f; --line: #33322e; --accent: #ff8a4c; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.45 system-ui, -apple-system, sans-serif; }
+  main { max-width: 960px; margin: 0 auto; padding: 24px 16px 64px; }
+  header { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 24px; }
+  h1 { font-size: 20px; margin: 0; flex: 1; }
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--mute); margin: 32px 0 10px; }
+  .mute { color: var(--mute); }
+  select, input, button, textarea { font: inherit; color: inherit; background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; }
+  button { cursor: pointer; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 16px; }
+  .playing { display: grid; grid-template-columns: 160px 1fr; gap: 20px; align-items: center; margin-bottom: 12px; }
+  .cover { width: 160px; height: 160px; border-radius: 10px; object-fit: cover; background: var(--line); display: grid; place-items: center; font-size: 48px; color: var(--mute); }
+  .title { font-size: 22px; font-weight: 650; margin: 0; }
+  .artist { font-size: 17px; margin: 2px 0 0; }
+  .chips { display: flex; gap: 6px; flex-wrap: wrap; margin: 12px 0; }
+  .chip { font-size: 12px; padding: 2px 9px; border-radius: 99px; border: 1px solid var(--line); }
+  .bar { height: 4px; background: var(--line); border-radius: 2px; overflow: hidden; }
+  .bar > div { height: 100%; background: var(--accent); }
+  .time { display: flex; justify-content: space-between; font-size: 12px; font-variant-numeric: tabular-nums; margin-top: 4px; }
+  table { width: 100%; border-collapse: collapse; }
+  td { padding: 8px 4px; border-bottom: 1px solid var(--line); }
+  tr:last-child td { border-bottom: 0; }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--line); margin-right: 8px; }
+  .dot.on { background: #2f9e44; }
+  pre { margin: 0; max-height: 320px; overflow: auto; font: 12px/1.5 ui-monospace, Menlo, monospace; white-space: pre-wrap; }
+  textarea { width: 100%; min-height: 360px; font: 13px/1.5 ui-monospace, Menlo, monospace; }
+  .row { display: flex; gap: 8px; align-items: center; margin-top: 8px; flex-wrap: wrap; }
+  .error { color: #e03131; white-space: pre-wrap; }
+  .playing > div { min-width: 0; }
+  @media (max-width: 560px) { .playing { grid-template-columns: 1fr; } .cover { width: 100%; height: auto; aspect-ratio: 1; } td:nth-child(2), td:nth-child(4) { display: none; } }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>AirPlay → Sonos <span class="mute" id="version"></span></h1>
+    <label class="mute">Mode <select id="mode"></select></label>
+  </header>
+
+  <h2>Now playing</h2>
+  <div id="sessions"></div>
+
+  <h2>Rooms</h2>
+  <div class="card"><table id="rooms"></table></div>
+
+  <div id="locked" hidden>
+    <h2>Access</h2>
+    <div class="card">
+      <p class="mute" style="margin-top:0">The log and the settings need the API token (<code>api_token</code> in the settings, or <code>--api-token</code>).</p>
+      <div class="row"><input id="token" type="password" placeholder="API token" autocomplete="current-password"><button id="unlock">Unlock</button></div>
+    </div>
+  </div>
+
+  <div id="private" hidden>
+    <h2>Log</h2>
+    <div class="card"><pre id="log"></pre></div>
+
+    <h2>Settings</h2>
+    <div class="card">
+      <textarea id="config" spellcheck="false"></textarea>
+      <div class="row">
+        <button class="primary" id="save">Save and restart</button>
+        <span class="mute" id="saved"></span>
+      </div>
+      <div class="error" id="error"></div>
+    </div>
+  </div>
+</main>
+<script>
+const MODES = ["gapless", "reload", "text", "source"];
+const $ = id => document.getElementById(id);
+const el = (tag, props = {}, ...children) => {
+  const e = Object.assign(document.createElement(tag), props);
+  e.append(...children);
+  return e;
+};
+const fmt = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+let token = localStorage.getItem("bridge-token") || "";
+let status = null, statusAt = 0, shown = "";
+
+function api(path, options = {}) {
+  const headers = token ? { Authorization: `Bearer ${token}` } : {};
+  return fetch(path, { ...options, headers: { ...headers, ...options.headers } });
+}
+
+for (const m of MODES) $("mode").append(el("option", { value: m, textContent: m }));
+$("mode").onchange = () => api(`/api/mode?set=${$("mode").value}`, { method: "POST" })
+  .then(r => { if (r.status === 403) showLocked(); });
+
+function renderSessions() {
+  const key = JSON.stringify(status.sessions.map(({ position, ...rest }) => rest));
+  if (key === shown) return tick();
+  shown = key;
+  const box = $("sessions");
+  if (!status.sessions.length) {
+    box.replaceChildren(el("div", { className: "card mute", textContent: "Nothing plays. Pick a room in the AirPlay menu." }));
+    return;
+  }
+  box.replaceChildren(...status.sessions.map(s => {
+    const cover = s.art ? el("img", { className: "cover", src: s.art, alt: "" }) : el("div", { className: "cover", textContent: "♪" });
+    const info = el("div", {},
+      el("p", { className: "title", textContent: s.title || "AirPlay" }),
+      el("p", { className: "artist", textContent: s.artist }),
+      el("p", { className: "mute", style: "margin:2px 0 0", textContent: [s.album, s.source && `from ${s.source}`].filter(Boolean).join(" · ") }),
+      el("div", { className: "chips" }, ...s.rooms.map(r => el("span", { className: "chip", textContent: r }))));
+    if (s.duration) {
+      info.append(el("div", { className: "bar" }, el("div", { className: "fill" })),
+        el("div", { className: "time mute" }, el("span", { className: "at" }), el("span", { textContent: fmt(s.duration) })));
+    }
+    const stop = el("button", { textContent: "Stop", style: "margin-top:12px" });
+    stop.onclick = () => api(`/api/stop?room=${encodeURIComponent(s.room)}`, { method: "POST" })
+      .then(r => { if (r.status === 403) showLocked(); });
+    info.append(stop);
+    return el("div", { className: "card playing" }, cover, info);
+  }));
+  tick();
+}
+
+function tick() {
+  const elapsed = (Date.now() - statusAt) / 1000;
+  $("sessions").querySelectorAll(".playing").forEach((card, i) => {
+    const s = status.sessions[i];
+    if (!s || !s.duration) return;
+    const position = Math.min(s.position + elapsed, s.duration);
+    card.querySelector(".fill").style.width = `${100 * position / s.duration}%`;
+    card.querySelector(".at").textContent = fmt(position);
+  });
+}
+
+function renderRooms() {
+  const rows = status.rooms.map(r => el("tr", {},
+    el("td", {}, el("span", { className: "dot" + (r.playing ? " on" : "") }), r.room),
+    el("td", { className: "mute", textContent: r.name }),
+    el("td", { className: "mute", textContent: r.playing ? (r.joined ? "in a group" : "playing") : "" }),
+    el("td", { className: "mute", style: "text-align:right", textContent: r.ip })));
+  for (const room of status.left_out)
+    rows.push(el("tr", {}, el("td", { className: "mute", colSpan: 4, textContent: `${room}: left out by the settings` })));
+  if (!rows.length) rows.push(el("tr", {}, el("td", { className: "mute", textContent: "No Sonos found yet." })));
+  $("rooms").replaceChildren(...rows);
+}
+
+async function poll() {
+  try {
+    status = await (await fetch("/api/status")).json();
+    statusAt = Date.now();
+    $("version").textContent = status.version;
+    if (document.activeElement !== $("mode")) $("mode").value = status.mode;
+    renderRooms();
+    renderSessions();
+  } catch { /* the bridge restarts: the next poll catches up */ }
+  if (!$("private").hidden) {
+    const r = await api("/api/log").catch(() => null);
+    if (r && r.ok) {
+      const log = $("log"), atEnd = log.scrollTop + log.clientHeight >= log.scrollHeight - 8;
+      log.textContent = (await r.json()).join("\n");
+      if (atEnd) log.scrollTop = log.scrollHeight;
+    }
+  }
+}
+
+function showLocked() { $("locked").hidden = false; $("private").hidden = true; }
+
+async function unlock() {
+  const r = await api("/api/config");
+  if (r.status === 403) return showLocked();
+  $("config").value = await r.text();
+  $("locked").hidden = true;
+  $("private").hidden = false;
+  poll();
+}
+
+$("unlock").onclick = () => { token = $("token").value; localStorage.setItem("bridge-token", token); unlock(); };
+$("save").onclick = async () => {
+  $("error").textContent = $("saved").textContent = "";
+  const r = await api("/api/config", { method: "POST", body: $("config").value });
+  if (r.status === 403) return showLocked();
+  if (!r.ok) { $("error").textContent = await r.text(); return; }
+  $("saved").textContent = "Saved. The bridge restarts…";
+};
+
+setInterval(poll, 2000);
+setInterval(() => status && tick(), 1000);
+poll();
+unlock();
+</script>
+</body>
+</html>

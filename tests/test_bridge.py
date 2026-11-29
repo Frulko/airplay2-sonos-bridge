@@ -544,6 +544,39 @@ class TrackChanges(unittest.TestCase):
         with self.assertRaises(urllib.error.HTTPError):
             post("/api/mode?set=nope")
 
+    def test_web_page_log_and_settings(self):
+        ini = os.path.join(tempfile.mkdtemp(), "bridge.ini")
+        self.addCleanup(shutil.rmtree, os.path.dirname(ini))
+        with mock.patch.dict(os.environ, {"BRIDGE_HOME": os.path.dirname(ini)}):
+            br = b.Bridge(b.parse_args(["--nqptp", "", "--http-port", "17091", "--api-token", "secret"]))
+        self.assertEqual(br.args.config_path, ini)
+        br.shutdown = mock.Mock()
+        br.refuse_a_second_bridge()
+        threading.Thread(target=br.serve, daemon=True).start()
+        time.sleep(0.3)
+        url = "http://127.0.0.1:17091"
+        self.assertIn(b"<title>", urllib.request.urlopen(url + "/", timeout=3).read())
+        b.log("hello")
+        self.assertIn("hello", json.load(urllib.request.urlopen(url + "/api/log", timeout=3))[-1])
+        self.assertIn("[common]", urllib.request.urlopen(url + "/api/config", timeout=3).read().decode())
+        save = lambda text, auth=None: urllib.request.urlopen(urllib.request.Request(
+            url + "/api/config", data=text.encode(), method="POST", headers={"Authorization": auth} if auth else {}), timeout=3)
+        with self.assertRaises(urllib.error.HTTPError) as e:
+            save("[common]\nmode = nope\n")
+        self.assertIn("nope", e.exception.read().decode())
+        self.assertFalse(os.path.exists(ini))
+        self.assertEqual(save("[common]\nmode = text\n").status, 204)
+        self.assertEqual(b.parse_args(["--config-file", ini]).mode, "text")
+        time.sleep(0.7)
+        br.shutdown.assert_called_once()
+        with mock.patch.object(b, "same_machine", return_value=False):
+            for path in ("/api/log", "/api/config"):
+                with self.assertRaises(urllib.error.HTTPError):
+                    urllib.request.urlopen(url + path, timeout=3)
+            with self.assertRaises(urllib.error.HTTPError):
+                save("[common]\n")
+            self.assertEqual(save("[common]\nmode = reload\n", "Bearer secret").status, 204)
+
     def test_mode_can_only_be_changed_from_this_machine_and_to_a_real_mode(self):
         args = b.parse_args(["--nqptp", "", "--http-port", "17093"])
         br = b.Bridge(args)

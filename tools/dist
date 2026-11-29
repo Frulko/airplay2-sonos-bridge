@@ -21,7 +21,7 @@ mkdir -p "$OUT/bin" "$OUT/lib" "$OUT/licenses"
 cp "$BUILD/bin/shairport-sync" "$BUILD/bin/nqptp" "$BUILD/bin/ffmpeg" "$OUT/bin/"
 sed "s/^VERSION = .*/VERSION = \"$VERSION\"/" "$ROOT/bridge.py" > "$OUT/bridge.py"
 chmod +x "$OUT/bridge.py" "$OUT/bin/"*
-cp "$ROOT/shairport-sync.conf" "$ROOT/README.md" "$ROOT/LICENSE" "$OUT/"
+cp "$ROOT/shairport-sync.conf" "$ROOT/ui.html" "$ROOT/README.md" "$ROOT/LICENSE" "$OUT/"
 cp -R "$ROOT/systemd" "$OUT/"
 
 if [ "$OS" = linux ]; then

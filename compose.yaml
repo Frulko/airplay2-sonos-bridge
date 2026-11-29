@@ -11,6 +11,8 @@ services:
     mem_limit: 600m
     volumes:
       - ./config:/config
+    # The web page is at http://<this machine>:7099/. To change the settings from it, set a token:
+    # command: ["--api-token", "<a long random string>"]
     # When the host already runs Avahi and the two clash, use the host's instead:
     # environment:
     #   AVAHI: host

@@ -177,6 +177,13 @@ Each option can be given on the command line or in a file. The command line wins
 `--bind` doesn't reach the instances: to restrict AirPlay itself to one network, set
 `interface` in `shairport-sync.conf`.
 
+### Web page
+
+`http://<the bridge's machine>:7099/` shows what plays, with the cover, and the rooms. It
+changes the mode and stops a room. With the API token (`api_token`), it also shows the log
+and edits the settings file; saving checks it, then restarts the bridge, which Docker or
+systemd start again. From the bridge's own machine, no token is needed.
+
 ### Configuration file
 
 The bridge reads `bridge.ini` next to its file, `/etc/airplay2-sonos-bridge/bridge.ini`
