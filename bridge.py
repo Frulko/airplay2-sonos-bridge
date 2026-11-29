@@ -646,7 +646,9 @@ class Bridge:
         session.starts.clear()
         session.backlog.clear()     # frames of a dead encoder don't follow the new header
         session.encoder = subprocess.Popen(
-            [self.args.ffmpeg, "-hide_banner", "-loglevel", "error", "-f", "s32le", "-ar", "48000", "-ac", "2", "-i", "pipe:0",
+            # raw PCM of a known format: probing it only holds back the first second (FFmpeg before 8)
+            [self.args.ffmpeg, "-hide_banner", "-loglevel", "error", "-probesize", "32", "-analyzeduration", "0",
+             "-f", "s32le", "-ar", "48000", "-ac", "2", "-i", "pipe:0",
              *self.codec["ffmpeg"], "-flush_packets", "1", "pipe:1"],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
         threading.Thread(target=self.read_encoder, args=(session, session.encoder), daemon=True).start()
