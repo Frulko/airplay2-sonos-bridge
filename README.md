@@ -51,11 +51,11 @@ Each sender gets its own session, so two people can play to different rooms.
 | Event | Behaviour | Detected within |
 |---|---|---|
 | Sonos already plays another source, or belongs to a group, when AirPlay starts | AirPlay takes over | Immediately |
-| Spotify Connect, the Sonos app or line-in takes over during AirPlay | The other source keeps playing and the sender is disconnected | 5 s |
+| Spotify Connect, the Sonos app or line-in takes over during AirPlay | The other source keeps playing and the sender is disconnected | 3 s, up to 9 s just after a track change |
 | Playback is stopped from the Sonos app | The sender is disconnected | 5 s |
-| A room is taken out of the group | Only that room's sender connection is closed | 5 s |
+| A room is taken out of the group | Only that room's sender connection is closed | 3 s |
 | Sonos reports a playback error | The stream is reloaded three times, then the sender is disconnected | Seconds |
-| Sonos is unreachable | Retried, its address looked up again, and the session ended after 15 s | 3 s |
+| Sonos is unreachable | Retried, its address looked up again, and the session ended within a minute | 3 s |
 | A Sonos changes IP address | Followed through discovery | At the next failed call, or 60 s |
 | A speaker is added to the network | Offered in the AirPlay menu | 60 s |
 | A sender stays connected without sending audio | Its instance is restarted | 20 s |
@@ -81,52 +81,122 @@ estimates from measuring each stage on that CPU and the whole bridge on a Mac.
 
 ## Install
 
-`install.sh` builds the pinned versions of `shairport-sync` and `nqptp` into `.deps/`,
-and uses Homebrew or `apt` for the libraries. On Linux, this asks for `sudo`.
+Download the file for your machine from the
+[latest release](https://github.com/Frulko/airplay2-sonos-bridge/releases/latest), and run it:
 
 ```sh
-git clone https://github.com/Frulko/airplay2-sonos-bridge.git
-cd airplay2-sonos-bridge
-./install.sh
+curl -LO https://github.com/Frulko/airplay2-sonos-bridge/releases/latest/download/airplay2-sonos-bridge-linux-x86_64
+chmod +x airplay2-sonos-bridge-linux-x86_64
+sudo ./airplay2-sonos-bridge-linux-x86_64
 ```
 
-## Run
+There are files for `linux-x86_64`, `linux-aarch64` and `macos-arm64`. Each holds
+`shairport-sync`, `nqptp`, a small FFmpeg and their libraries, and needs on the machine:
 
-```sh
-./bridge.py
-```
+| Needs | Why | Where |
+|---|---|---|
+| Python 3.9 or later | The bridge is written in it | Debian has it. On macOS, it comes with `xcode-select --install` |
+| The Avahi daemon | `shairport-sync` announces speakers with it | Linux only: `sudo apt install avahi-daemon` |
+| `sudo` | `nqptp` listens on UDP ports 319 and 320 | Linux only, and not with the service below |
 
-Speakers are discovered automatically and appear as `<room> AP2`. If discovery is
-blocked on your network, give their addresses: `./bridge.py 192.168.1.20 192.168.1.21`.
+A file downloaded with a browser on macOS first needs `xattr -d com.apple.quarantine <file>`.
+
+Speakers are discovered automatically and appear as `<room>+`. If discovery is blocked on
+your network, give their addresses: `./airplay2-sonos-bridge-linux-x86_64 192.168.1.20 192.168.1.21`.
 
 On macOS, the AirPlay Receiver setting can stay on, as the bridge uses other ports.
 
 ### As a Linux service
 
 ```sh
-sudo useradd --system --no-create-home airplay
-sudo git clone https://github.com/Frulko/airplay2-sonos-bridge.git /opt/airplay2-sonos-bridge
-sudo chown -R airplay /opt/airplay2-sonos-bridge
-cd /opt/airplay2-sonos-bridge && sudo -u airplay ./install.sh
-sudo cp systemd/airplay2-sonos-bridge.service /etc/systemd/system/
-sudo systemctl enable --now airplay2-sonos-bridge
+sudo ./airplay2-sonos-bridge-linux-x86_64 --install-service
 journalctl -fu airplay2-sonos-bridge
 ```
 
-The `airplay` user has no `sudo`, so install the `apt` packages from `install.sh`
-yourself first if the build asks for them.
+It installs what is missing, starts at boot and restarts after a crash or a hang. To
+update, download the new file and run the same command.
+
+### From source
+
+```sh
+git clone https://github.com/Frulko/airplay2-sonos-bridge.git
+cd airplay2-sonos-bridge
+./install.sh      # builds the pinned shairport-sync and nqptp into .deps/, asks for sudo on Linux
+./bridge.py
+```
+
+`--install-service` only works from a release file. From source, adapt `ExecStart` in
+`systemd/airplay2-sonos-bridge.service`.
 
 ### Options
 
+Each option can be given on the command line or in a file. The command line wins.
+
 | Option | Default | Purpose |
 |---|---|---|
-| `--codec {mp3,flac}` | `mp3` | Format sent to Sonos, see [Audio quality](#audio-quality) |
-| `--name` | `{room} AP2` | Name in the AirPlay menu |
+| `--mode` | `gapless` | What happens on a track change, see [Modes](#modes) |
+| `--codec` | `mp3` | `mp3[:32..320]` in kbit/s, or `flac[:0..8]` for the compression level. See [Audio quality](#audio-quality) |
+| `--prebuffer` | `2` MP3, `3` FLAC | Seconds of audio Sonos holds ahead, sent at once on connection. More resists a poor network, and delays the sound and the title. The default for MP3 matches the 2000 ms AirConnect recommends for Sonos |
+| `--name` | `{room}+` | Name in the AirPlay menu |
 | `--max-volume` | `100` | Sonos volume with the slider at full |
 | `--start-volume` | `50` | Highest volume applied when a session starts |
+| `--artwork` | `yes` | Cover |
+| `--enabled` | `yes` | Offer rooms in the AirPlay menu. Mostly useful per room |
+| `--only`, `--exclude` | | Comma-separated rooms to offer or to leave out |
+| `--start-wait` | `1` | Seconds to wait for title and cover before starting |
+| `--track-settle` | `2` | Seconds for track information to settle before updating Sonos |
+| `--stop-grace` | `2.5` | Seconds a stop can last and still count as a track change |
+| `--stall-timeout` | `20` | Seconds without audio before restarting an instance |
 | `--idle-restart` | `30` | Minutes before the clean restart, `0` to disable |
+| `--bind` | | IPv4 address for discovery and audio, on a machine with several networks |
 | `--http-port` | `7099` | Port of the audio stream |
 | `--first-port` | `7021` | AirPlay port of the first speaker |
+| `--shairport-config` | `shairport-sync.conf` | Settings of the instances, for what the bridge doesn't expose |
+
+`--bind` doesn't reach the instances: to restrict AirPlay itself to one network, set
+`interface` in `shairport-sync.conf`.
+
+### Configuration file
+
+The bridge reads `bridge.ini` next to its file, `/etc/airplay2-sonos-bridge/bridge.ini`
+as a service, or the file given to `--config-file`. To start from your current settings
+and rooms, add `--save-config bridge.ini`.
+
+`[common]` holds any option, and a section named after a room overrides `enabled`, `name`,
+`max_volume`, `start_volume` and `artwork` for that room:
+
+```ini
+[common]
+codec = mp3:320
+max_volume = 60
+
+[Cuisine]
+name = Kitchen
+max_volume = 40
+
+[Garage]
+enabled = no
+```
+
+A mistake in the file stops the bridge at startup with a message saying where it is.
+Changes apply at the next start.
+
+### Modes
+
+| Mode | Sonos shows | On a track change |
+|---|---|---|
+| `gapless` | Title, artist, cover | Tracks are chained without reloading the stream. The title follows about 3.5 s later (MP3; other codecs reload) |
+| `reload` | Title, artist, cover | A cut of about 4 s |
+| `text` | `AirPlay - <device>`, then artist and title | No cut, no cover (MP3) |
+| `source` | `AirPlay - <device>` | No cut |
+
+`--mode` or `mode =` in the file sets the mode at start. To change it while the bridge runs,
+with one short cut and until it restarts:
+
+```sh
+airplay2-sonos-bridge --switch-mode text
+airplay2-sonos-bridge --switch-mode status
+```
 
 ## Audio quality
 
@@ -139,15 +209,17 @@ The sender chooses what it sends. In testing it was always AAC at 48 kHz.
 | Network | 320 kbit/s | About 1 Mbit/s, varies with the music |
 | CPU on an Atom x5-Z8350 | 6 to 9% of a core | About 2% of a core |
 | Second line on Sonos | Updated inside the stream | Depends on what Sonos shows from the track information |
-| Tested on real speakers | Yes | **Not yet** |
+| Delay added on connection | None | `--prebuffer`, 3 s |
+| Tested on real speakers | Yes | Yes, for a few minutes |
 
 Volume is applied by Sonos and never to the audio itself, so nothing is lost to it.
 
 ## Limitations
 
-- **Track changes cut the sound for about 4 s.** Sonos only reads the title and cover
-  when told what to play, which restarts its stream. There is no command to change only
-  what is displayed.
+- **In `reload` mode, and with FLAC, track changes cut the sound for about 4 s.** Sonos only
+  reads the title and cover when told what to play, which restarts its stream. A sender that
+  crossfades announces the next track in the middle of the music, so the cut lands there.
+  `gapless`, the default, avoids this with MP3. See [Modes](#modes).
 - **Video is out of sync.** Sonos buffers several seconds, and this is not compensated.
 - **Changing the volume from the Sonos app does not move the slider** on the sender.
 - **The two sides of a stereo pair** are offered as one room, but this has not been
@@ -169,19 +241,31 @@ By the test suite, against a simulated Sonos:
 
 On a Mac, by killing processes: restarts of `shairport-sync` and `nqptp`.
 
-**Not tested yet:** a real switch to Spotify Connect, `flac` on a real Sonos, and running
+**Not tested yet:** a real switch to Spotify Connect, and running
 on Linux, including the install script and the systemd service.
 
 ```sh
 python3 -m unittest discover tests
 ```
 
+## Releasing
+
+```sh
+make release              # tests, next version from the commits, tag, push, follows the workflow
+make release BUMP=minor   # patch, minor, major or X.Y.Z
+make release-dry          # shows what would happen
+make release-undo TAG=v0.1.2
+```
+
+The tag starts `.github/workflows/ci.yml`: tests, then a file per platform, built on Debian 12
+on Linux and checked on a clean machine, then a GitHub release with checksums.
+
 ## Credits
 
 - [shairport-sync](https://github.com/mikebrady/shairport-sync) and
   [nqptp](https://github.com/mikebrady/nqptp) by Mike Brady and contributors do all of
-  the AirPlay 2 work. This project would not exist without them. They are built from
-  source by `install.sh` and keep their own licenses, including GPL v2 for `nqptp`.
+  the AirPlay 2 work. This project would not exist without them. They keep their own
+  licenses, including GPL v2 for `nqptp`, which release files carry in `licenses/`.
   `patches/` holds a one-line fix that `install.sh` applies to `shairport-sync`.
 - [AirConnect](https://github.com/philippe44/AirConnect) by philippe44 showed that
   AirPlay to Sonos could work, and much of what is known here about how Sonos handles
