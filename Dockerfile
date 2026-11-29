@@ -12,8 +12,10 @@ FROM debian:12-slim
 RUN apt-get update -qq \
  && apt-get install -y --no-install-recommends python3 avahi-daemon dbus procps \
  && rm -rf /var/lib/apt/lists/* \
- # its own name, so as not to clash with the host's Avahi
- && sed -i 's/^#\?host-name=.*/host-name=airplay2-sonos-bridge/' /etc/avahi/avahi-daemon.conf
+ # Avahi: its own name, so as not to clash with the host's, and no IPv6, with which
+ # the Home app shows the speakers as not responding
+ && sed -i -e 's/^#\?host-name=.*/host-name=airplay2-sonos-bridge/' -e 's/^use-ipv6=yes/use-ipv6=no/' \
+    /etc/avahi/avahi-daemon.conf
 COPY --from=build /opt/bridge /opt/bridge
 COPY docker/entrypoint.sh /entrypoint.sh
 ENV BRIDGE_HOME=/config

@@ -184,6 +184,21 @@ changes the mode and stops a room. With the API token (`api_token`), it also sho
 and edits the settings file; saving checks it, then restarts the bridge, which Docker or
 systemd start again. From the bridge's own machine, no token is needed.
 
+### Home app
+
+The speakers can be added to the Home app, as `shairport-sync` supports it: in Home settings,
+set *Allow Speaker & TV Access* to *Anyone On the Same Network*, without a password, then
+*Add Accessory*, *More options…*. While AirPlay plays, the Home app then controls the volume,
+play and pause, and the next and previous track.
+
+If the speakers show as *Not Responding*, turn IPv6 off on the bridge's machine, at least in
+Avahi (`use-ipv6=no` in `/etc/avahi/avahi-daemon.conf`), then remove and add them again
+([shairport-sync #1869](https://github.com/mikebrady/shairport-sync/issues/1869)). The Docker
+image does it for its own Avahi.
+
+The Home app can't show the title and cover, nor change the volume when AirPlay isn't
+playing: for that, Apple uses a protocol that `shairport-sync` doesn't implement.
+
 ### Configuration file
 
 The bridge reads `bridge.ini` next to its file, `/etc/airplay2-sonos-bridge/bridge.ini`
