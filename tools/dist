@@ -1,0 +1,65 @@
+#!/bin/sh
+# Builds dist/airplay2-sonos-bridge-<os>-<arch>, a single file with all that the bridge needs,
+# except Python everywhere and the Avahi daemon on Linux.
+#   tools/dist [version]
+set -eu
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+VERSION=${1:-$(git -C "$ROOT" describe --tags --always --dirty 2>/dev/null || echo dev)}
+VERSION=${VERSION#v}
+case "$(uname -s)" in Darwin) OS=macos ;; Linux) OS=linux ;; *) echo "Unsupported system" >&2; exit 1 ;; esac
+case "$(uname -m)" in amd64) ARCH=x86_64 ;; *) ARCH=$(uname -m) ;; esac
+
+# Next to .deps and not in it: a running bridge may be using .deps.
+BUILD="$ROOT/.dist-build/$OS-$ARCH"
+[ -x "$BUILD/bin/shairport-sync" ] && [ -z "${REBUILD:-}" ] || DEPS="$BUILD" FFMPEG=minimal "$ROOT/install.sh"
+
+NAME="airplay2-sonos-bridge-$VERSION-$OS-$ARCH"
+OUT="$ROOT/dist/$NAME"
+rm -rf "$OUT" "$OUT.tar.gz"
+mkdir -p "$OUT/bin" "$OUT/lib" "$OUT/licenses"
+cp "$BUILD/bin/shairport-sync" "$BUILD/bin/nqptp" "$BUILD/bin/ffmpeg" "$OUT/bin/"
+sed "s/^VERSION = .*/VERSION = \"$VERSION\"/" "$ROOT/bridge.py" > "$OUT/bridge.py"
+chmod +x "$OUT/bridge.py" "$OUT/bin/"*
+cp "$ROOT/shairport-sync.conf" "$ROOT/README.md" "$ROOT/LICENSE" "$OUT/"
+cp -R "$ROOT/systemd" "$OUT/"
+
+if [ "$OS" = linux ]; then
+  # glibc stays the system's: that's why this is built on the oldest Debian supported
+  export LD_LIBRARY_PATH="$BUILD/ffmpeg/lib"
+  ldd "$OUT/bin/"* | awk '/=> \//{print $3}' | sort -u \
+    | grep -vE '/(libc|libm|libdl|librt|libpthread|libresolv|libnss[^/]*|ld-linux[^/]*)\.so' \
+    | while read -r lib; do cp -L "$lib" "$OUT/lib/"; done
+  chmod u+w "$OUT/lib/"*
+  for f in "$OUT/lib/"*; do patchelf --set-rpath '$ORIGIN' "$f"; done
+  for f in "$OUT/bin/"*; do patchelf --set-rpath '$ORIGIN/../lib' "$f"; done
+else
+  dylibbundler -of -cd -b -x "$OUT/bin/shairport-sync" -x "$OUT/bin/ffmpeg" -d "$OUT/lib" \
+    -p @executable_path/../lib/ -s "$BUILD/ffmpeg/lib" >/dev/null
+  # changing the paths above invalidated the signatures, and macOS won't run that on arm64
+  codesign --force --sign - "$OUT/lib/"* "$OUT/bin/"*
+fi
+
+# What the licenses ask for when distributing binaries.
+cp "$BUILD/src/nqptp/LICENSE" "$OUT/licenses/nqptp-GPLv2.txt"
+cp "$BUILD/src/shairport-sync/LICENSES" "$OUT/licenses/shairport-sync.txt"
+cp "$BUILD/src/FFmpeg/COPYING.LGPLv2.1" "$OUT/licenses/ffmpeg-LGPLv2.1.txt"
+tar -czf "$OUT/licenses/nqptp-source.tar.gz" -C "$BUILD/src" --exclude .git --exclude '*.o' nqptp
+{
+  grep -E '^(SHAIRPORT|NQPTP|FFMPEG)_VERSION=' "$ROOT/install.sh"
+  echo
+  echo "Sources: https://github.com/mikebrady/shairport-sync (with patches/ of this project),"
+  echo "https://github.com/mikebrady/nqptp, and https://github.com/FFmpeg/FFmpeg, configured as in install.sh."
+  echo "lib/ holds these and the libraries they need, unmodified, from the distribution they were built on."
+} > "$OUT/licenses/README.txt"
+
+tar -czf "$OUT.tar.gz" -C "$ROOT/dist" "$NAME"
+rm -rf "$OUT"
+
+# One file to download, as simple as a binary.
+FILE="$ROOT/dist/airplay2-sonos-bridge-$OS-$ARCH"
+ID=$(cksum < "$OUT.tar.gz" | cut -d ' ' -f 1)
+sed -e "s/@VERSION@/$VERSION/" -e "s/@ID@/$ID/" "$ROOT/tools/launcher.sh" | cat - "$OUT.tar.gz" > "$FILE"
+chmod +x "$FILE"
+rm -f "$OUT.tar.gz"
+ls -lh "$FILE"

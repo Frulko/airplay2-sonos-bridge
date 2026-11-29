@@ -1,0 +1,36 @@
+#!/bin/sh
+# Checks a file of tools/dist, ideally on a machine with nothing installed but Python.
+#   tools/smoke dist/airplay2-sonos-bridge-<os>-<arch> [expected version]
+set -eu
+
+FILE=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+export XDG_CACHE_HOME="$TMP"
+
+VERSION=$("$FILE" --version)
+echo "bridge $VERSION"
+[ -z "${2:-}" ] || [ "$VERSION" = "${2#v}" ] || { echo "expected version ${2#v}" >&2; exit 1; }
+[ "$("$FILE" --version)" = "$VERSION" ]     # the second run uses the cache
+cd "$TMP"/airplay2-sonos-bridge/*/
+
+bin/shairport-sync -V | tee /dev/stderr | grep -q AirPlay2
+bin/nqptp -V
+if [ "$(uname -s)" = Linux ]; then
+  ! ldd bin/* lib/* 2>&1 | grep 'not found'
+else
+  ! otool -L bin/* lib/* | grep -E '/opt/homebrew|/usr/local|\.dist-build'
+fi
+
+# What bridge.py asks of ffmpeg, and what shairport-sync asks of its libraries.
+head -c 1920000 /dev/urandom > "$TMP/noise.raw"
+INPUT="-hide_banner -loglevel error -f s32le -ar 48000 -ac 2 -i $TMP/noise.raw"
+# shellcheck disable=SC2086
+bin/ffmpeg $INPUT -c:a libmp3lame -b:a 320k -reservoir 0 -id3v2_version 0 -write_xing 0 -f mp3 "$TMP/out.mp3"
+# shellcheck disable=SC2086
+bin/ffmpeg $INPUT -af aresample=out_sample_fmt=s16:dither_method=triangular -c:a flac -compression_level 5 -f flac "$TMP/out.flac"
+[ -s "$TMP/out.mp3" ] && [ "$(head -c 4 "$TMP/out.flac")" = fLaC ]
+for decoder in aac alac pcm_s16be; do
+  bin/ffmpeg -hide_banner -decoders | grep -q " $decoder " || { echo "no $decoder decoder" >&2; exit 1; }
+done
+echo "smoke test passed"

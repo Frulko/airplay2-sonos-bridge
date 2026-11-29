@@ -1,0 +1,74 @@
+# Tests on every push. A v* tag (make release) also builds, checks and publishes the files;
+# a manual run builds and checks them without publishing.
+name: ci
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends ffmpeg
+      - run: python3 -m unittest discover tests
+
+  build:
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: linux-x86_64, os: ubuntu-24.04 }
+          - { target: linux-aarch64, os: ubuntu-24.04-arm }
+          - { target: macos-arm64, os: macos-14 }
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Version
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then echo "VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+          else echo "VERSION=0.0.0-${GITHUB_SHA::7}" >> "$GITHUB_ENV"; fi
+      - name: Build (Linux)
+        if: runner.os == 'Linux'
+        # the oldest Debian supported, as a file runs where glibc is as recent or more
+        run: docker run --rm -v "$PWD:/src" -w /src debian:12 tools/dist "$VERSION"
+      - name: Build (macOS)
+        if: runner.os == 'macOS'
+        run: tools/dist "$VERSION"
+      - name: Check on a clean machine (Linux)
+        if: runner.os == 'Linux'
+        run: docker run --rm -v "$PWD:/src" -w /src debian:12 sh -c "apt-get update -qq && apt-get install -y -qq python3 >/dev/null && tools/smoke dist/airplay2-sonos-bridge-* $VERSION"
+      - name: Check (macOS)
+        if: runner.os == 'macOS'
+        run: tools/smoke dist/airplay2-sonos-bridge-* "$VERSION"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target }}
+          path: dist/airplay2-sonos-bridge-*
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: release
+          merge-multiple: true
+      - run: (cd release && sha256sum airplay2-sonos-bridge-* > SHA256SUMS)
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --generate-notes release/*

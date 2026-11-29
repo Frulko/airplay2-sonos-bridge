@@ -1,0 +1,80 @@
+#!/bin/sh
+# Releases from main: checks, next version from the commits, tag, push. The tag starts the
+# workflow (.github/workflows/ci.yml), which builds, tests and publishes the files.
+#   tools/release [--bump patch|minor|major|X.Y.Z] [--yes] [--dry-run] [--no-watch]
+#   tools/release --undo vX.Y.Z
+set -u
+cd "$(git rev-parse --show-toplevel)" || exit 2
+die() { echo "error: $1" >&2; exit 1; }
+ask() { [ -n "$yes" ] && return 0; printf '%s [y/N] ' "$1"; read -r a || a=; [ "$a" = y ] || [ "$a" = yes ]; }
+
+bump=; yes=; dry=; watch=1; undo=
+while [ $# -gt 0 ]; do
+  case $1 in
+    --bump) bump=${2:?--bump needs patch, minor, major or X.Y.Z}; shift 2 ;;
+    --yes) yes=1; shift ;;
+    --dry-run) dry=1; shift ;;
+    --no-watch) watch=; shift ;;
+    --undo) undo=${2:?--undo needs a tag}; shift 2 ;;
+    *) die "unknown option $1" ;;
+  esac
+done
+command -v gh >/dev/null || die "gh (GitHub CLI) is needed"
+gh auth status >/dev/null 2>&1 || die "gh is not signed in: gh auth login"
+repo=$(gh repo view --json nameWithOwner -q .nameWithOwner) || die "no GitHub repository"
+
+if [ -n "$undo" ]; then
+  ask "Delete the tag $undo and its release, here and on GitHub?" || { echo "nothing changed"; exit 0; }
+  gh release delete "$undo" --repo "$repo" --yes --cleanup-tag 2>/dev/null || git push origin ":refs/tags/$undo"
+  git tag -d "$undo" 2>/dev/null
+  echo "deleted $undo"
+  exit 0
+fi
+
+[ "$(git rev-parse --abbrev-ref HEAD)" = main ] || die "a release is made from main"
+[ -z "$(git status --porcelain --untracked-files=no)" ] || die "commit or stash tracked changes first"
+git fetch --quiet origin main --tags || die "can't reach origin"
+[ "$(git rev-list --count HEAD..origin/main)" = 0 ] || die "origin/main has commits that aren't here: git pull"
+python3 -m unittest discover tests 2>/dev/null || die "the tests fail: python3 -m unittest discover tests"
+echo "tests pass"
+
+last=$(git describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null || echo)
+range=${last:+$last..}HEAD
+[ "$(git rev-list --count "$range")" != 0 ] || die "no commit since $last: nothing to release"
+ver=${last#v}; ver=${ver:-0.0.0}
+maj=${ver%%.*}; rest=${ver#*.}; min=${rest%%.*}; pat=${rest#*.}
+if [ -z "$bump" ]; then
+  if git log --format=%s "$range" | grep -qE '^feat(\(|!|:)'; then bump=minor; else bump=patch; fi
+fi
+case $bump in
+  patch) new=$maj.$min.$((pat + 1)) ;;
+  minor) new=$maj.$((min + 1)).0 ;;
+  major) new=$((maj + 1)).0.0 ;;
+  *) new=${bump#v} ;;
+esac
+printf '%s' "$new" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || die "'$new' is not a version (X.Y.Z)"
+tag=v$new
+git rev-parse -q --verify "refs/tags/$tag" >/dev/null && die "the tag $tag already exists"
+
+echo; echo "${last:-first release} -> $tag ($repo)"; echo
+git log --format='  %h %s' "$range" | head -n 30
+echo
+[ -z "$dry" ] || { echo "dry run: nothing was tagged"; exit 0; }
+ask "Tag $tag and push it? The release is public." || { echo "cancelled: nothing was tagged"; exit 0; }
+git tag -a "$tag" -m "$tag" || die "could not tag"
+git push origin main "$tag" || { git tag -d "$tag" >/dev/null; die "could not push (the tag is removed here)"; }
+echo "pushed $tag"
+[ -n "$watch" ] || { echo "watch it: gh run list -R $repo"; exit 0; }
+
+sha=$(git rev-parse HEAD)
+id=; i=0
+while [ -z "$id" ] && [ $i -lt 30 ]; do
+  id=$(gh run list --repo "$repo" --workflow ci --event push --commit "$sha" --branch "$tag" --limit 1 --json databaseId -q '.[0].databaseId' 2>/dev/null)
+  [ -n "$id" ] || sleep 2
+  i=$((i + 1))
+done
+[ -n "$id" ] || die "no run found yet: gh run list -R $repo"
+echo "https://github.com/$repo/actions/runs/$id"
+gh run watch "$id" --repo "$repo" --interval 20 --exit-status >/dev/null || die "the workflow failed: fix it, then make release-undo TAG=$tag and release again"
+echo "published: https://github.com/$repo/releases/tag/$tag"
+gh release view "$tag" --repo "$repo" --json assets -q '.assets[].name' | sed 's/^/  /'
